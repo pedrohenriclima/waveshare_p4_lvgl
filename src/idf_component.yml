@@ -1,0 +1,25 @@
+## Component dependencies for the main component.
+## All versions are pinned — update intentionally and test before unpinning.
+##
+## To update a component:
+##   1. Change the version here
+##   2. Delete managed_components/ and .idf_component_lock.lock
+##   3. Run: pio run --target fullclean && pio run
+
+dependencies:
+  ## LVGL — UI framework (pinned to stable 9.5.0)
+  lvgl/lvgl: "==9.5.0"
+
+  ## ESP LVGL Port — integration layer between ESP-IDF LCD panel and LVGL
+  ## Provides: lvgl_port_init(), lvgl_port_add_disp(), lvgl_port_add_touch(),
+  ##           esp_lvgl_port_lock(), esp_lvgl_port_unlock()
+  espressif/esp_lvgl_port: "==2.7.2"
+
+  ## MIPI DSI panel driver for EK79007 (the controller on the 7" Waveshare LCD)
+  espressif/esp_lcd_ek79007: "==2.0.2"
+
+  ## GT911 capacitive touch controller (I2C)
+  espressif/esp_lcd_touch_gt911: "==1.2.0~1"
+
+  ## IDF version requirement
+  idf: ">=5.3.0"

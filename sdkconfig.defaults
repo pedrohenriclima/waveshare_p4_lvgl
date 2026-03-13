@@ -1,0 +1,43 @@
+# ==============================================================================
+# sdkconfig.defaults — ESP32-P4 / LVGL template project
+# These are applied on top of the board defaults. Run `pio run -t menuconfig`
+# to explore all options. Any change here requires a clean build.
+# ==============================================================================
+
+# --- PSRAM (32 MB stacked on ESP32-P4) ----------------------------------------
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_BOOT_INIT=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=n
+
+# --- FreeRTOS ------------------------------------------------------------------
+# 1000 Hz tick gives 1 ms resolution — smoother LVGL animations
+CONFIG_FREERTOS_HZ=1000
+
+# Larger stack for the main/LVGL task
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# --- Watchdog ------------------------------------------------------------------
+# LVGL init can be slow during first frame; give it breathing room
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
+
+# --- LVGL (via esp_lvgl_port Kconfig) -----------------------------------------
+# 64-byte draw buffer alignment — REQUIRED for ESP32-P4 PPA hardware accelerator
+CONFIG_LV_DRAW_BUF_ALIGN=64
+
+# Color depth 16-bit (RGB565) — matches the DPI panel config
+CONFIG_LV_COLOR_DEPTH=16
+
+# Enable logging (set to 0 for production)
+CONFIG_LV_USE_LOG=y
+CONFIG_LV_LOG_LEVEL_WARN=y
+
+# --- Flash SPI -----------------------------------------------------------------
+# ESP32-P4-WiFi6-Touch-LCD-7B has 32 MB NOR flash
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+
+# --- USB serial / JTAG ---------------------------------------------------------
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
