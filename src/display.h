@@ -32,7 +32,7 @@
  * Pixel clock 40 MHz gives 1024×600 @ ~60 fps with typical blanking.
  * ─────────────────────────────────────────────────────────────── */
 #define MIPI_DSI_LANE_NUM        2
-#define MIPI_DSI_LANE_MBPS    1000
+#define MIPI_DSI_LANE_MBPS     900
 
 /**
  * @brief  Initialise display, touch, and LVGL.

@@ -52,9 +52,9 @@ void app_main(void)
     ESP_ERROR_CHECK(display_init());
 
     /* ── 2. Build UI (must hold LVGL lock) ─────────────────── */
-    if (esp_lvgl_port_lock(0)) {
+    if (lvgl_port_lock(0)) {
         ui_init();
-        esp_lvgl_port_unlock();
+        lvgl_port_unlock();
     } else {
         ESP_LOGE(TAG, "Could not acquire LVGL lock for ui_init");
     }

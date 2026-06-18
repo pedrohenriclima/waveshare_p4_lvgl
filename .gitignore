@@ -1,0 +1,18 @@
+# PlatformIO build artifacts
+.pio/
+
+# ESP-IDF component manager downloads (regenerated automatically)
+managed_components/
+dependencies.lock
+
+# Generated sdkconfig — regenerated from sdkconfig.defaults on every clean build.
+# Must NOT be committed: contains absolute paths and machine-specific settings.
+# If this file exists it takes precedence over sdkconfig.defaults, so committing
+# a stale version is a common source of mysterious build failures.
+sdkconfig.esp32-p4
+
+# IDE
+.vscode/
+
+# Temp / logs
+*.log

@@ -164,21 +164,21 @@ void ui_init(void)
  */
 void ui_toggle_state(void)
 {
-    if (esp_lvgl_port_lock(0)) {
+    if (lvgl_port_lock(0)) {
         s_active = !s_active;
         apply_state();
-        esp_lvgl_port_unlock();
+        lvgl_port_unlock();
     }
 }
 
 /**
  * ui_set_counter — call from any task to update the counter label.
- * Uses esp_lvgl_port_lock to serialise LVGL access.
+ * Uses lvgl_port_lock to serialise LVGL access.
  */
 void ui_set_counter(int32_t value)
 {
-    if (esp_lvgl_port_lock(0)) {
+    if (lvgl_port_lock(0)) {
         lv_label_set_text_fmt(s_counter_lbl, "%" PRId32, value);
-        esp_lvgl_port_unlock();
+        lvgl_port_unlock();
     }
 }

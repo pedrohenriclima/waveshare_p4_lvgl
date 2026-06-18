@@ -5,12 +5,18 @@
 #include "esp_lcd_ek79007.h"
 #include "esp_lcd_touch_gt911.h"
 #include "esp_lvgl_port.h"
+#include "esp_lvgl_port_disp.h"
+#include "esp_ldo_regulator.h"
 #include "driver/i2c_master.h"
 #include "driver/ledc.h"
 #include "esp_log.h"
 #include "esp_check.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+
+/* MIPI DSI PHY — must be powered before initialising the DSI bus */
+#define MIPI_DSI_PHY_LDO_CHAN       3
+#define MIPI_DSI_PHY_LDO_MV        2500
 
 static const char *TAG = "display";
 
@@ -67,6 +73,17 @@ static esp_err_t backlight_init(void)
 /* ============================================================= */
 static esp_err_t lcd_init(void)
 {
+    /* 0 — Power up the MIPI DSI PHY via internal LDO */
+    esp_ldo_channel_handle_t ldo_mipi_phy = NULL;
+    esp_ldo_channel_config_t ldo_cfg = {
+        .chan_id    = MIPI_DSI_PHY_LDO_CHAN,
+        .voltage_mv = MIPI_DSI_PHY_LDO_MV,
+    };
+    ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&ldo_cfg, &ldo_mipi_phy),
+                        TAG, "MIPI DSI PHY LDO");
+    ESP_LOGI(TAG, "MIPI DSI PHY LDO on (chan %d, %d mV)",
+             MIPI_DSI_PHY_LDO_CHAN, MIPI_DSI_PHY_LDO_MV);
+
     /* 1 — DSI bus */
     esp_lcd_dsi_bus_handle_t dsi_bus;
     esp_lcd_dsi_bus_config_t bus_cfg = {
@@ -87,24 +104,35 @@ static esp_err_t lcd_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_dbi(dsi_bus, &dbi_cfg, &dbi_io),
                         TAG, "DBI IO");
 
-    /* 3 — DPI video timing (pixel clock to display) */
+    /* 3 — DPI video timing (pixel clock to display)
+     * Timing values from EK79007 reference macro (EK79007_1024_600_PANEL_60HZ_CONFIG).
+     * 52 MHz pixel clock with these porches yields ~60 Hz on 1024x600.
+     * use_dma2d: required on ESP32-P4 for the DMA2D engine to copy LVGL
+     *            draw buffers into the DPI framebuffer; without it the CPU
+     *            tries to memcpy into framebuffer memory it cannot directly
+     *            access, causing a bus fault.
+     * pixel_format RGB565: matches LV_COLOR_DEPTH=16 exactly, no conversion
+     *            layer needed between the LVGL draw buffer and the DPI
+     *            framebuffer.  RGB888 requires a separate conversion step
+     *            that is not wired up in esp_lvgl_port's partial-render path
+     *            and results in no video output. */
     esp_lcd_dpi_panel_config_t dpi_cfg = {
         .dpi_clk_src        = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
-        .dpi_clock_freq_mhz = 40,
+        .dpi_clock_freq_mhz = 52,
         .virtual_channel    = 0,
         .pixel_format       = LCD_COLOR_PIXEL_FORMAT_RGB565,
-        .num_fbs            = 2,        /* double-buffer */
+        .num_fbs            = 1,
         .video_timing = {
             .h_size              = LCD_H_RES,
             .v_size              = LCD_V_RES,
-            /* Blanking from EK79007 datasheet — 1024×600 @ ~60 fps */
             .hsync_back_porch    = 160,
-            .hsync_pulse_width   = 20,
+            .hsync_pulse_width   = 10,
             .hsync_front_porch   = 160,
             .vsync_back_porch    = 23,
-            .vsync_pulse_width   = 2,
+            .vsync_pulse_width   = 1,
             .vsync_front_porch   = 12,
         },
+        .flags = { .use_dma2d = true },
     };
 
     /* 4 — EK79007 vendor config (ties DBI + DPI together) */
@@ -112,6 +140,7 @@ static esp_err_t lcd_init(void)
         .mipi_config = {
             .dsi_bus    = dsi_bus,
             .dpi_config = &dpi_cfg,
+            .lane_num   = MIPI_DSI_LANE_NUM,
         },
     };
 
@@ -124,9 +153,12 @@ static esp_err_t lcd_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_ek79007(dbi_io, &panel_cfg, &s_panel),
                         TAG, "EK79007 panel");
 
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel),          TAG, "panel reset");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel),           TAG, "panel init");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true), TAG, "disp on");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "panel reset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel),  TAG, "panel init");
+    /* NOTE: esp_lcd_panel_disp_on_off() is NOT supported by the MIPI DPI
+     * panel driver (only del/init/draw_bitmap are registered).  Calling it
+     * returns ESP_ERR_NOT_SUPPORTED which would abort the firmware.
+     * Display power is controlled by the backlight PWM instead. */
 
     ESP_LOGI(TAG, "LCD ready  %dx%d", LCD_H_RES, LCD_V_RES);
     return ESP_OK;
@@ -196,29 +228,36 @@ static esp_err_t lvgl_init(void)
         .hres  = LCD_H_RES,
         .vres  = LCD_V_RES,
         .monochrome  = false,
+        .color_format = LV_COLOR_FORMAT_RGB565,   /* must match pixel_format above */
         .rotation = {
             .swap_xy  = false,
             .mirror_x = false,
             .mirror_y = false,
         },
         .flags = {
-            .buff_dma    = false,       /* DMA not applicable for DSI */
+            .buff_dma    = false,
             .buff_spiram = true,        /* Allocate buffers in PSRAM  */
             .sw_rotate   = false,
             .full_refresh = false,
-            .direct_io   = false,
+            .direct_mode = false,
         },
     };
-    s_lvgl_disp = lvgl_port_add_disp(&disp_cfg);
-    ESP_RETURN_ON_FALSE(s_lvgl_disp, ESP_FAIL, TAG, "lvgl_port_add_disp");
-
-    /* Register touch */
-    const lvgl_port_touch_cfg_t touch_cfg = {
-        .disp   = s_lvgl_disp,
-        .handle = s_touch,
+    const lvgl_port_display_dsi_cfg_t dsi_cfg = {
+        .flags = { .avoid_tearing = false },
     };
-    ESP_RETURN_ON_FALSE(lvgl_port_add_touch(&touch_cfg),
-                        ESP_FAIL, TAG, "lvgl_port_add_touch");
+    s_lvgl_disp = lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
+    ESP_RETURN_ON_FALSE(s_lvgl_disp, ESP_FAIL, TAG, "lvgl_port_add_disp_dsi");
+
+    /* Register touch — optional; display works without it */
+    if (s_touch != NULL) {
+        const lvgl_port_touch_cfg_t touch_cfg = {
+            .disp   = s_lvgl_disp,
+            .handle = s_touch,
+        };
+        if (!lvgl_port_add_touch(&touch_cfg)) {
+            ESP_LOGW(TAG, "lvgl_port_add_touch failed — touch unavailable");
+        }
+    }
 
     ESP_LOGI(TAG, "LVGL port running");
     return ESP_OK;
@@ -231,7 +270,16 @@ esp_err_t display_init(void)
 {
     ESP_RETURN_ON_ERROR(backlight_init(), TAG, "backlight");
     ESP_RETURN_ON_ERROR(lcd_init(),       TAG, "lcd");
-    ESP_RETURN_ON_ERROR(touch_init(),     TAG, "touch");
+
+    /* Touch is optional — a failure here must not abort the display init.
+     * The GT911 may be absent, unresponsive, or need a RST GPIO that is
+     * board-specific; the display pipeline works without touch. */
+    esp_err_t touch_ret = touch_init();
+    if (touch_ret != ESP_OK) {
+        ESP_LOGW(TAG, "Touch init failed (%s) — display will run without touch input",
+                 esp_err_to_name(touch_ret));
+    }
+
     ESP_RETURN_ON_ERROR(lvgl_init(),      TAG, "lvgl");
     return ESP_OK;
 }

@@ -45,16 +45,18 @@
 ### LVGL ESP-IDF Components Needed
 - `esp_lvgl_port` — integration layer between ESP-IDF and LVGL
 - `esp_lcd_touch_gt911` — GT911 touch driver
-- `esp_lcd_ek79007` or `esp_lcd_jd9365` — MIPI DSI panel driver for EK79007
+- `esp_lcd_ek79007` — MIPI DSI panel driver for EK79007
 
 ## Upload / Serial Settings
 
 | Property | Value |
 |---|---|
-| **Serial Port** | COM3 |
+| **Serial Port** | COM8 (CH340 USB-UART bridge → UART0) |
 | **Recommended Upload Baud** | 921600 |
 | **Fallback Upload Baud** | 460800 |
 | **Monitor Baud** | 115200 |
+
+> **Note:** The board has NO physical USB JTAG port. The ESP32-P4's built-in USB controller is not wired to any USB connector on this board. `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y` (the ESP-IDF default) routes all application logs to a port that doesn't exist — you will only see 9 lines of ROM bootloader output on COM8 and nothing else. Use `CONFIG_ESP_CONSOLE_UART_DEFAULT=y` to route logs to UART0 (COM8).
 
 ## Framework Decision
 
@@ -69,6 +71,12 @@
 - GT911 I2C address detection: probe 0x5D first, fall back to 0x14
 - ESP32-P4 MIPI DSI pins are hardware-dedicated (not GPIO-assignable)
 - pioarduino is NOT the official Espressif PlatformIO platform — must use the GitHub URL
+- **DO NOT call `esp_lcd_panel_disp_on_off()` on MIPI DSI/DPI panels** — the DPI driver only registers `del`, `init`, and `draw_bitmap`; calling `disp_on_off` returns `ESP_ERR_NOT_SUPPORTED`. If wrapped in `ESP_ERROR_CHECK`, this causes `abort()` → reboot loop. Use the backlight PWM to control display power instead.
+- **DPI timing for EK79007 1024×600 @ 60 Hz**: clock = 52 MHz, hsync BP/FP = 160/160, vsync BP/FP = 23/12, pulse widths 10/1. Wrong timings (e.g., 48 MHz) won't necessarily abort but may produce no image.
+- **`flags.use_dma2d = true`** in `esp_lcd_dpi_panel_config_t` is required on ESP32-P4. Without it the CPU tries to copy into DPI framebuffer memory it cannot access directly, causing bus faults.
+- **DSI lane rate for EK79007**: use 900 Mbps (reference value). Higher rates may work but 900 is validated.
+- **Pixel format must be RGB565 (16-bit), NOT RGB888**: `pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565`, `bits_per_pixel = 16`, LVGL `color_format = LV_COLOR_FORMAT_RGB565`. RGB888 lacks a conversion path in esp_lvgl_port's partial-render mode (`avoid_tearing=false`) and produces no video output.  All three settings must be consistent with `CONFIG_LV_COLOR_DEPTH=16` in sdkconfig.
+- **PSRAM mode for ESP32-P4 is HEX, not OCT**: `CONFIG_SPIRAM_MODE_HEX=y` in sdkconfig.defaults. Setting `CONFIG_SPIRAM_MODE_OCT=y` (ESP32-S3 setting) is silently ignored and causes the PSRAM to fall back to 20 MHz default instead of 80 MHz.
 
 ## Useful Links
 
@@ -80,28 +88,73 @@
 - [LVGL Espressif Tips & Tricks](https://docs.lvgl.io/master/integration/chip_vendors/espressif/tips_and_tricks.html)
 - [Waveshare ESP Component](https://components.espressif.com/components/waveshare/esp32_p4_wifi6_touch_lcd_7b)
 
-## Building / Environment Notes
+---
 
-### Network drive + MSYS2 conflict
-This project lives on a network share mounted as `Z:\`. Claude Code's terminal runs under **MSYS2/MinGW64**, which converts `Z:\` → `/ds918/HotBackup/` (the actual NAS UNC path). ESP-IDF's cmake sees those POSIX paths and passes them to `cc1.exe` (a native Windows binary), which cannot find the files.
+## Troubleshooting Log — Display Never Shows Anything
 
-**Root cause:** `PATH` inherits `/mingw64/bin` from MSYS2, which puts the MSYS cmake ahead of the PlatformIO cmake. The MSYS cmake translates `Z:\` to POSIX UNC paths in generated build files.
-
-### Fix: build from VS Code (recommended)
-VS Code's PlatformIO extension runs in a clean Windows environment — no MSYS2 PATH contamination. Just open the folder in VS Code and click **Build** (✓ in the PlatformIO toolbar). No extra setup needed.
-
-### Alternative: use a plain Windows terminal
-Open **Command Prompt** or **PowerShell** from the Start menu (not from Git Bash), then:
-```
-cd Z:\Kyocera\Pedro_Lima_Data\Cpp_Projects\alexaList
-pio run
-```
-This works because there is no MSYSTEM variable and no MSYS2 PATH entries.
-
-### idf_tools.py patch (already applied)
-The two copies of `idf_tools.py` in PlatformIO's packages were patched to remove the MSYS detection block (which would prevent tool installation if MSYS is detected). Both patches are safe and do not change build behaviour — they only remove a guard that refused to run in MSYS environments.
-- `~/.platformio/packages/framework-espidf/tools/idf_tools.py` line ~3599
-- `~/.platformio/packages/tool-esp_install/tools/idf_tools.py` line ~3975
+All attempts below were made with the Waveshare ESP32-P4-WiFi6-Touch-LCD-7B (chip rev v1.3, pre-rev-3.0).
 
 ---
-*Last updated: 2026-03-13*
+
+### Attempt 1 — Touch init is fatal → reboot loop (identified and fixed)
+
+**Problem:** `display_init()` called `ESP_ERROR_CHECK(touch_init())`. The GT911 touch controller fails to initialize (I2C error: "invalid scl frequency"). `ESP_ERROR_CHECK` on a failing call triggers `abort()` → device reboots in an infinite loop. Nothing ever renders.
+
+**Fix applied:** Made touch init non-fatal in `display_init()`. If `touch_init()` fails, log a warning and continue. In `lvgl_init()`, only register touch with LVGL if `s_touch != NULL`.
+
+**Result:** Device no longer reboots. But screen still shows nothing.
+
+---
+
+### Attempt 2 — Wrong serial port / invisible logs
+
+**Problem:** `platformio.ini` pointed to COM3. Board is on COM8. Upload failed. Also: `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y` was set, routing application logs to the ESP32-P4's built-in USB JTAG controller — which has no physical USB connector on this board. Only 9 lines of ROM bootloader output were visible on COM8; everything after `entry 0x4ff29ed0` was silent.
+
+**Fix applied:** Changed `upload_port`/`monitor_port` to COM8. Changed console to `CONFIG_ESP_CONSOLE_UART_DEFAULT=y` so all logs go to UART0 (COM8).
+
+**Side effect:** Changing the console config while `sdkconfig.esp32-p4` existed caused a partial rebuild that corrupted the linker scripts → persistent `undefined reference to '_bss_start'` linker errors across all subsequent builds, even after reverting the change. Root cause: `sdkconfig.esp32-p4` takes precedence over `sdkconfig.defaults`, so deleting it and rebuilding was needed, but regenerating it exposed the next problem.
+
+---
+
+### Attempt 3 — Wrong ESP32-P4 chip revision → silent boot crash / linker error
+
+**Problem:** The chip is rev v1.3 (pre-rev-3.0, "eco2"). The ESP-IDF Kconfig defaults to `CONFIG_ESP32P4_REV_MIN_301=y` (minimum rev 3.0.1) when `sdkconfig.esp32-p4` is regenerated from scratch. This is a mutually exclusive choice:
+- Rev < 3.0 path: defines `sram_low` + `sram_high` regions in `memory.ld`
+- Rev ≥ 3.0 path: defines only `sram_seg`
+
+`sections.ld` references `sram_low`/`sram_high` regardless of chip rev, so when the rev ≥ 3.0 path is taken, the linker fails: `memory region 'sram_low' not declared`, `undefined reference to '_bss_start'`. The first two builds worked because the initial `sdkconfig.esp32-p4` was generated correctly by the platform's board defaults; after I deleted it, it regenerated with the wrong default.
+
+**Fix applied:** Added to `sdkconfig.defaults`:
+```
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_0=y
+```
+
+**Result:** Build succeeds. Serial log confirms full successful initialization:
+```
+I (1890) display: Backlight ON (GPIO 26)
+I (2079) display: LCD ready  1024x600
+W (2089) display: Touch init failed (ESP_ERR_INVALID_ARG) — display will run without touch input
+I (2145) display: LVGL port running
+I (2150) ui: UI created
+I (2202) main: Init complete — tasks running
+```
+Also noted: `E (2103) lcd_panel: esp_lcd_panel_swap_xy(50): swap_xy is not supported by this panel` — LVGL port calls `swap_xy` during display registration even when `rotation.swap_xy = false`; the EK79007 DPI driver does not implement this op. Non-fatal.
+
+**Screen still shows nothing.**
+
+---
+
+### Current state (unresolved)
+
+All software initialization succeeds per serial logs. Backlight is on (GPIO 26 LEDC PWM). LCD panel reports ready. LVGL task starts and creates the UI. Yet the screen remains blank.
+
+Possible remaining causes to investigate:
+- MIPI DSI timing or lane rate wrong for rev v1.3 silicon (EK79007 may need different init for pre-rev-3 chips)
+- `use_dma2d = true` may behave differently on rev 1.3 vs rev 3.x
+- The `swap_xy` failure in LVGL port registration may leave the flush callback in a broken state
+- LVGL buffer not being flushed to the DPI framebuffer (no actual pixels written)
+- Waveshare BSP component (`waveshare/esp32_p4_wifi6_touch_lcd_7b` on component registry) uses different init sequence — try using it instead of manual display.c
+
+---
+*Last updated: 2026-06-18*

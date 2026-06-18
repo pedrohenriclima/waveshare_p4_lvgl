@@ -4,9 +4,21 @@
 # to explore all options. Any change here requires a clean build.
 # ==============================================================================
 
-# --- PSRAM (32 MB stacked on ESP32-P4) ----------------------------------------
+# --- ESP32-P4 chip revision ---------------------------------------------------
+# The Waveshare board carries a pre-rev-3.0 chip (eco2). Without this setting
+# the sdkconfig defaults to REV_MIN_301 (rev ≥ 3.0), which uses a different
+# linker script layout (sram_seg) that omits the sram_low/sram_high regions
+# referenced by sections.ld, causing undefined-symbol linker errors.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_0=y
+
+# --- PSRAM (32 MB stacked on ESP32-P4, 16-bit HEX mode) -----------------------
+# ESP32-P4 uses HEX (16-bit) PSRAM, NOT the Octal mode used on ESP32-S3.
+# Setting OCT here is silently ignored by Kconfig and the speed falls back to
+# the board default (20 MHz instead of 80 MHz), making LVGL framebuffer ops
+# 4× slower than they need to be.
 CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_HEX=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_BOOT_INIT=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
@@ -26,8 +38,13 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=30
 # 64-byte draw buffer alignment — REQUIRED for ESP32-P4 PPA hardware accelerator
 CONFIG_LV_DRAW_BUF_ALIGN=64
 
-# Color depth 16-bit (RGB565) — matches the DPI panel config
+# Fonts
+CONFIG_LV_FONT_MONTSERRAT_20=y
+
+# Color depth 16-bit (RGB565) — matches LCD_COLOR_PIXEL_FORMAT_RGB565 in display.c.
+# Keep these in sync: changing one requires changing the other.
 CONFIG_LV_COLOR_DEPTH=16
+
 
 # Enable logging (set to 0 for production)
 CONFIG_LV_USE_LOG=y
@@ -39,5 +56,10 @@ CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 
-# --- USB serial / JTAG ---------------------------------------------------------
-CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# --- Console → UART0 (same CH340 port used for flashing, COM8) ----------------
+# USB_SERIAL_JTAG routes logs to the ESP32-P4 built-in USB controller, which
+# has no physical USB connection on this board (pre-rev-3.0 chip / Waveshare
+# Waveshare board only exposes CH340 UART0). UART0 makes all logs visible on COM8.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_NUM=0
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
